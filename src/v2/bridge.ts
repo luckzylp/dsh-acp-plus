@@ -38,7 +38,9 @@ import { AcpPlusModelConfigError } from '../model-control.ts'
 import { AcpPlusSessionModeError } from '../features/modes.ts'
 import { AcpPlusSessionOptionError } from '../features/session-options.ts'
 import { AcpPlusSession, type StartedPrompt } from '../sessions.ts'
-import { toolCallUpdate, toolResultUpdate } from '../updates.ts'
+import { todoPlanUpdate, toolCallUpdate, toolResultUpdate } from '../updates.ts'
+// Type-only: declaration-merges the standing todo/write session event.
+import type {} from '@deepseek-ai/dsh-tool-todo'
 import type { AcpPlusSpec } from '../config.ts'
 import { configOptionsToV2, toV2Update, userMessageUpdate } from './updates.ts'
 
@@ -376,6 +378,7 @@ export function createV2Agent(ctx: Context, host: V2Host): v2.AgentApp {
           workspacePrompt: host.spec.features.additionalDirectoriesPrompt,
           agentOptions: host.sessionAgentOptions(),
           signal,
+          planUpdates: true,
           notify: notification => session === undefined
             ? Promise.resolve()
             : onV1Notification(session)(notification),
@@ -502,6 +505,7 @@ export function createV2Agent(ctx: Context, host: V2Host): v2.AgentApp {
           workspacePrompt: host.spec.features.additionalDirectoriesPrompt,
           agentOptions: host.sessionAgentOptions(),
           signal,
+          planUpdates: true,
           notify: notification => onV1Notification(placeholder)(notification),
         })
         Object.assign(placeholder, { record, active: true })
@@ -610,6 +614,7 @@ async function replayEvent(ctx: Context, event: SessionEvent): Promise<v2.Sessio
       ? undefined
       : { sessionUpdate: 'agent_message', messageId: event.data.message.id, content } as v2.SessionUpdate
   }
+  if (event.type === 'todo/write') return toV2Update(todoPlanUpdate(event.data.todos))
   if (event.type === 'tool/call') return toV2Update(toolCallUpdate(event))
   if (event.type === 'tool/result') return toV2Update(await toolResultUpdate(ctx, event))
   return undefined

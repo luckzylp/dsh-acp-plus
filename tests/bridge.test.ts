@@ -146,6 +146,75 @@ test('closes one session without affecting its neighbor', async () => {
   }
 })
 
+test('projects the standing todo list as ACP plan updates when advertised', async () => {
+  const harness = await makeBridgeHarness()
+  try {
+    await harness.client.initialize({
+      protocolVersion: PROTOCOL_VERSION,
+      clientCapabilities: { plan: {} },
+    })
+    const created = await harness.client.newSession({ cwd: process.cwd(), mcpServers: [] })
+    const agent = harness.ctx.agents.get(brandString<SessionId>(created.sessionId))
+    assert.ok(agent)
+
+    harness.ctx.emit('session/event' as never, agent.session, {
+      type: 'todo/write',
+      seq: 0,
+      time: Date.now(),
+      data: {
+        todos: [
+          { content: 'Inspect the failing test', status: 'completed' },
+          { content: 'Fix the retry race', status: 'in_progress' },
+          { content: 'Run the suite', status: 'pending' },
+        ],
+      },
+    } as never)
+
+    await waitFor(() => harness.updates.some(update => update.sessionUpdate === 'plan_update'))
+    const plan = harness.updates.find(update => update.sessionUpdate === 'plan_update')
+    assert.deepEqual(plan, {
+      sessionUpdate: 'plan_update',
+      plan: {
+        type: 'items',
+        planId: 'plan',
+        entries: [
+          { content: 'Inspect the failing test', priority: 'medium', status: 'completed' },
+          { content: 'Fix the retry race', priority: 'medium', status: 'in_progress' },
+          { content: 'Run the suite', priority: 'medium', status: 'pending' },
+        ],
+      },
+    })
+  } finally {
+    await harness.dispose()
+  }
+})
+
+test('falls back to the legacy plan update when the client did not advertise plan support', async () => {
+  const harness = await makeBridgeHarness()
+  try {
+    await harness.client.initialize({ protocolVersion: PROTOCOL_VERSION, clientCapabilities: {} })
+    const created = await harness.client.newSession({ cwd: process.cwd(), mcpServers: [] })
+    const agent = harness.ctx.agents.get(brandString<SessionId>(created.sessionId))
+    assert.ok(agent)
+
+    harness.ctx.emit('session/event' as never, agent.session, {
+      type: 'todo/write',
+      seq: 0,
+      time: Date.now(),
+      data: { todos: [{ content: 'Legacy plan', status: 'pending' }] },
+    } as never)
+
+    await waitFor(() => harness.updates.some(update => update.sessionUpdate === 'plan'))
+    assert.deepEqual(harness.updates.find(update => update.sessionUpdate === 'plan'), {
+      sessionUpdate: 'plan',
+      entries: [{ content: 'Legacy plan', priority: 'medium', status: 'pending' }],
+    })
+    assert.equal(harness.updates.some(update => update.sessionUpdate === 'plan_update'), false)
+  } finally {
+    await harness.dispose()
+  }
+})
+
 test('publishes a session title as a session-info update', async () => {
   const harness = await makeBridgeHarness()
   try {

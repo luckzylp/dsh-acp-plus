@@ -35,7 +35,9 @@
 import type { SessionNotification } from '@agentclientprotocol/sdk'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Session, SessionEvent, SessionId } from '@deepseek-ai/dsh-session'
-import { assistantUpdates, toolCallUpdate, toolResultUpdate } from '../updates.ts'
+import { assistantUpdates, todoPlanUpdate, toolCallUpdate, toolResultUpdate } from '../updates.ts'
+// Type-only: declaration-merges the standing todo/write session event.
+import type {} from '@deepseek-ai/dsh-tool-todo'
 
 /**
  * Replay-only session stand-in.
@@ -53,6 +55,7 @@ const REPLAY_SESSION = { requestContext: () => undefined } as unknown as Session
  * @param sessionId - persisted session to replay.
  * @param notify - ordered `session/update` delivery owned by the bridge.
  * @param signal - optional request cancellation checked between events.
+ * @param options - projection gates negotiated at initialize.
  * @returns a promise settling after every update has been delivered.
  */
 export async function replaySession(
@@ -60,6 +63,7 @@ export async function replaySession(
   sessionId: SessionId,
   notify: (notification: SessionNotification) => Promise<void>,
   signal?: AbortSignal,
+  projection: { planUpdates?: boolean } = {},
 ): Promise<void> {
   const options = signal === undefined ? undefined : { signal }
   const handle = await ctx.sessionPersistence.open(sessionId, 'read', options)
@@ -87,6 +91,8 @@ export async function replaySession(
       await notify({ sessionId, update: toolCallUpdate(event) })
     } else if (event.type === 'tool/result') {
       await notify({ sessionId, update: await toolResultUpdate(ctx, event) })
+    } else if (event.type === 'todo/write') {
+      await notify({ sessionId, update: todoPlanUpdate(event.data.todos, projection.planUpdates === true) })
     }
   }
 }

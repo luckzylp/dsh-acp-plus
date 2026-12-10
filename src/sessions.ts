@@ -24,6 +24,8 @@ import type { Agent, AgentHandle, AgentOptions } from '@deepseek-ai/dsh-agent'
 import { installModelSelection } from '@deepseek-ai/dsh-agent'
 import type { Context } from '@deepseek-ai/cordis'
 import { createUserMessage, errorChain, type UserMessage } from '@deepseek-ai/dsh-llm'
+// Type-only: declaration-merges the standing `todo/write` session event.
+import type {} from '@deepseek-ai/dsh-tool-todo'
 // Type-only: declaration-merges the permission knob session events below.
 import type {} from '@deepseek-ai/dsh-permission-presets'
 import type {} from '@deepseek-ai/dsh-sandbox-policy'
@@ -55,7 +57,7 @@ import {
 } from './features/workspace-roots.ts'
 import { mountAcpMcpServers } from './mcp.ts'
 import { AcpPlusModelControl } from './model-control.ts'
-import { assistantUpdates, toolCallUpdate, toolResultUpdate, usageUpdate } from './updates.ts'
+import { assistantUpdates, todoPlanUpdate, toolCallUpdate, toolResultUpdate, usageUpdate } from './updates.ts'
 
 /** The subagent teardown used without depending on the subagent package. */
 interface SubagentDrain {
@@ -81,6 +83,8 @@ interface AcpPlusSessionBuildOptions {
   signal: AbortSignal
   /** Ordered update delivery owned by the bridge. */
   notify: (notification: SessionNotification) => Promise<void>
+  /** Whether the client advertised ACP plan updates (v1 \`clientCapabilities.plan\`, always true on v2). */
+  planUpdates?: boolean
 }
 
 /** Fresh ACP session construction inputs. */
@@ -176,6 +180,7 @@ export class AcpPlusSession {
     additionalDirectories: readonly string[],
     workspaceRoots: readonly WorkspaceRoot[],
     private readonly notify: (notification: SessionNotification) => Promise<void>,
+    private readonly planUpdates: boolean,
   ) {
     this.agent = handle.agent
     this.modelControl = modelControl
@@ -229,6 +234,7 @@ export class AcpPlusSession {
       options.additionalDirectories,
       workspaceRoots,
       options.notify,
+      options.planUpdates === true,
     )
   }
 
@@ -269,6 +275,7 @@ export class AcpPlusSession {
       options.additionalDirectories,
       workspaceRoots,
       options.notify,
+      options.planUpdates === true,
     )
   }
 
@@ -596,6 +603,13 @@ export class AcpPlusSession {
         })
       } else if (event.type === 'tool/call') {
         this.enqueue(() => this.notify({ sessionId: this.agent.session.id, update: toolCallUpdate(event) }))
+      } else if (event.type === 'todo/write') {
+        // The harness's standing todo list. ACP clients render a checklist from
+        // plan updates; without this projection Zed shows no plan at all.
+        this.enqueue(() => this.notify({
+          sessionId: this.agent.session.id,
+          update: todoPlanUpdate(event.data.todos, this.planUpdates),
+        }))
       } else if (event.type === 'tool/result') {
         this.enqueue(async () => this.notify({
           sessionId: this.agent.session.id,

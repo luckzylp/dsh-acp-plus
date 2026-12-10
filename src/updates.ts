@@ -159,6 +159,39 @@ export function usageUpdate(ctx: Context, session: Session): SessionUpdate | und
   }
 }
 
+/** Plan identity for a session's standing todo list. */
+export const TODO_PLAN_ID = 'plan'
+
+/** Status vocabulary shared by the harness todo list and ACP plan entries. */
+export type TodoStatus = 'pending' | 'in_progress' | 'completed'
+
+/**
+ * Project the harness's whole-list `todo/write` snapshot onto ACP's plan
+ * updates. The harness todo list has no priority, so every entry reports the
+ * neutral `medium`; an empty list removes the plan instead of leaving a stale
+ * checklist in the client.
+ * @param todos - the complete todo list from one `todo/write` snapshot.
+ * @returns one standard `plan_update`, or `plan_removed` for an empty list.
+ */
+export function todoPlanUpdate(
+  todos: readonly { content: string; status: TodoStatus }[],
+  planOperations = true,
+): SessionUpdate {
+  const entries = todos.map(todo => ({
+    content: todo.content,
+    priority: 'medium' as const,
+    status: todo.status,
+  }))
+  // Clients without `clientCapabilities.plan` keep ACP v1's legacy single
+  // checklist update, which has no plan id and clears on an empty list.
+  if (!planOperations) return { sessionUpdate: 'plan', entries }
+  if (entries.length === 0) return { sessionUpdate: 'plan_removed', planId: TODO_PLAN_ID }
+  return {
+    sessionUpdate: 'plan_update',
+    plan: { type: 'items', planId: TODO_PLAN_ID, entries },
+  }
+}
+
 /** Preserve malformed model output as opaque input instead of dropping the call update. */
 function parseToolArguments(value: string): unknown {
   try {

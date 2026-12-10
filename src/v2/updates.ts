@@ -52,10 +52,9 @@ export function toV2Update(update: V1Update): V2Update | undefined {
         ...update.content === undefined ? {} : { content: update.content },
       } as V2Update
     case 'plan_update':
-      // v1 and v2 plan payloads differ (v1 wraps entries in a plan object) and
-      // this bridge does not emit plan updates yet; dropping is safer than
-      // sending a shape the client would misinterpret.
-      return undefined
+      return update as V2Update
+    case 'plan_removed':
+      return update as V2Update
     case 'available_commands_update':
       return {
         sessionUpdate: 'available_commands_update',

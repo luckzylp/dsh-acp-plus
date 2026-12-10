@@ -195,6 +195,8 @@ export function apply(ctx: Context, config: AcpPlusConfig): void {
   let closed = false
   let imagePromptEnabled = false
   let clientElicitationSupport = false
+  /** Whether the negotiated client advertised ACP plan updates at initialize. */
+  let clientPlanSupport = false
 
   /** Validate workspace params and authorize any requested additional roots. */
   const authorizeWorkspace = async (
@@ -441,6 +443,7 @@ export function apply(ctx: Context, config: AcpPlusConfig): void {
       const initial = initialSelection()
       imagePromptEnabled = await supportsAcpImagePrompts(ctx, initial?.provider, initial?.model)
       clientElicitationSupport = params.clientCapabilities?.elicitation?.form != null
+      clientPlanSupport = params.clientCapabilities?.plan != null
       return {
         protocolVersion: PROTOCOL_VERSION,
         // Human-readable title for end-user UI, matching the shape Claude
@@ -495,6 +498,7 @@ export function apply(ctx: Context, config: AcpPlusConfig): void {
           agentOptions: sessionAgentOptions(),
           signal,
           notify,
+          planUpdates: clientPlanSupport,
         })
       } catch (error: unknown) {
         if (
@@ -603,6 +607,7 @@ export function apply(ctx: Context, config: AcpPlusConfig): void {
             agentOptions: sessionAgentOptions(),
             signal,
             notify,
+            planUpdates: clientPlanSupport,
           })
         } catch (error: unknown) {
           if (
@@ -668,7 +673,7 @@ export function apply(ctx: Context, config: AcpPlusConfig): void {
         await replaySession(ctx, sessionId, (notification) => {
           if (closed) return Promise.reject(internalError('connection closed during session/load'))
           return notify(notification)
-        }, signal)
+        }, signal, { planUpdates: clientPlanSupport })
         let record: AcpPlusSession
         try {
           record = await AcpPlusSession.resume(ctx, {
@@ -680,6 +685,7 @@ export function apply(ctx: Context, config: AcpPlusConfig): void {
             agentOptions: sessionAgentOptions(),
             signal,
             notify,
+            planUpdates: clientPlanSupport,
           })
         } catch (error: unknown) {
           if (
