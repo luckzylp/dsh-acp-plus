@@ -25,7 +25,7 @@ import { isAbsolute, resolve } from 'node:path'
 import { Readable, Writable } from 'node:stream'
 import type { Context } from '@deepseek-ai/cordis'
 import { brandString } from '@deepseek-ai/dsh-brand'
-import { ReasoningEffortId, errorChain } from '@deepseek-ai/dsh-llm'
+import { ReasoningEffortId, errorChain, isAgentLoopRequest } from '@deepseek-ai/dsh-llm'
 import type { AgentOptions, ModelSelection } from '@deepseek-ai/dsh-agent'
 import type { Session, SessionId } from '@deepseek-ai/dsh-session'
 // Side-effect type import: declaration-merges the deployment default-model service.
@@ -368,6 +368,16 @@ export function apply(ctx: Context, config: AcpPlusConfig): void {
     if (event.type === 'session/title') record.publishSessionInfo(event.data.title, event.time)
     else record.onSessionEvent(session, event)
   })
+
+  // Stream one main attempt's reasoning to the client as it arrives. The
+  // durable assistant message remains the replay source; this only makes the
+  // live view match the harness UIs (and survives providers whose committed
+  // reasoning text is empty).
+  ctx.on('llm/stream', (options, next) => {
+    const record = options.sessionId === undefined ? undefined : sessions.get(options.sessionId)
+    if (record === undefined || !isAgentLoopRequest(options)) return next()
+    return record.observeReasoning(next())
+  }, { global: true })
 
   ctx.on('agent/inbox/claimed', ({ agent, message, turn }) => {
     ownedRecord(agent)?.onInboxClaimed(message, turn)

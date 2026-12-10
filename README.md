@@ -58,6 +58,11 @@ dsh --profile acp-plus
   Models page appear as grouped choices in the ACP model picker instead of only
   offering the DeepSeek route. The same import reads that profile's
   `agent-default-model` row, so the ACP default route follows it.
+- **Streaming reasoning** — the model's thinking is forwarded as
+  `agent_thought_chunk` while it is generated, not only when the step
+  commits. This matches the harness UIs and keeps thoughts visible for
+  providers whose committed reasoning text is empty. The matching committed
+  block is skipped, and replay still uses the durable transcript.
 - **Plan / to-do list** — the harness's standing `todo/write` list is
   projected as ACP plan updates: `plan_update`/`plan_removed` with a stable
   plan id when the client advertises `clientCapabilities.plan`, and ACP v1's

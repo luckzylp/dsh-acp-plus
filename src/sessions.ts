@@ -23,7 +23,7 @@ import {
 import type { Agent, AgentHandle, AgentOptions } from '@deepseek-ai/dsh-agent'
 import { installModelSelection } from '@deepseek-ai/dsh-agent'
 import type { Context } from '@deepseek-ai/cordis'
-import { createUserMessage, errorChain, type UserMessage } from '@deepseek-ai/dsh-llm'
+import { createUserMessage, errorChain, type StreamChunk, type UserMessage } from '@deepseek-ai/dsh-llm'
 // Type-only: declaration-merges the standing `todo/write` session event.
 import type {} from '@deepseek-ai/dsh-tool-todo'
 // Type-only: declaration-merges the permission knob session events below.
@@ -31,6 +31,7 @@ import type {} from '@deepseek-ai/dsh-permission-presets'
 import type {} from '@deepseek-ai/dsh-sandbox-policy'
 import { type Session, type SessionEvent, type SessionId, type TurnEndReason } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-user-approval'
+import { randomUUID } from 'node:crypto'
 import { AcpPlusContentError, admitAcpPrompt } from './content.ts'
 import { turnEndToStopReason } from './codec.ts'
 import { preApprovedEscalation } from './features/additional-directories.ts'
@@ -159,6 +160,8 @@ export class AcpPlusSession {
   private lastTitleSnapshot: string | undefined
   /** Whether the client currently shows a plan this session published. */
   private planShown = false
+  /** Whether the current model attempt streamed reasoning to the client already. */
+  private streamedReasoning = false
   private inflight: InflightPrompt | undefined
   private closing: Promise<void> | undefined
   /** One config-option snapshot is in flight; later changes coalesce into another. */
@@ -591,9 +594,11 @@ export class AcpPlusSession {
           const usage = usageUpdate(this.ctx, session)
           if (usage !== undefined) this.lastUsageSnapshot = JSON.stringify(usage)
         }
+        const includeReasoning = !this.streamedReasoning
+        this.streamedReasoning = false
         const previous = this.outputTail
         const delivery = previous.then(async () => {
-          for (const update of await assistantUpdates(this.ctx, session, event)) {
+          for (const update of await assistantUpdates(this.ctx, session, event, { includeReasoning })) {
             if (update.sessionUpdate === 'usage_update') this.lastUsageSnapshot = JSON.stringify(update)
             await this.notify({ sessionId: this.agent.session.id, update })
           }
@@ -661,6 +666,8 @@ export class AcpPlusSession {
         inflight.endReason = event.data.reason
       }
       if (event.type === 'turn/end') {
+        // A failed attempt's streamed reasoning must not suppress a later turn.
+        this.streamedReasoning = false
         // Every turn has a final measurable envelope, including turns whose
         // assistant message carried no provider usage sample.
         this.publishUsage()
@@ -682,6 +689,60 @@ export class AcpPlusSession {
     if (snapshot === this.lastUsageSnapshot) return
     this.lastUsageSnapshot = snapshot
     this.enqueue(() => this.notify({ sessionId: this.agent.session.id, update }))
+  }
+
+  /**
+   * Forward one main model attempt's reasoning to the client as it streams.
+   *
+   * The durable assistant message is the replay source, but some providers
+   * commit reasoning with empty text (encrypted or response-summary reasoning),
+   * and even when text is kept it only arrives at step end. Streaming the live
+   * deltas gives ACP clients the same thinking the harness UIs show, and the
+   * matching committed block is skipped so the thought is not duplicated.
+   * @param stream - the model attempt's chunks, yielded unchanged.
+   * @returns the same chunks, in order.
+   */
+  async *observeReasoning(stream: AsyncIterable<StreamChunk>): AsyncIterable<StreamChunk> {
+    const attemptId = randomUUID()
+    let pending = ''
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const flush = (): void => {
+      if (timer !== undefined) {
+        clearTimeout(timer)
+        timer = undefined
+      }
+      if (pending.length === 0) return
+      const text = pending
+      pending = ''
+      if (this.closing !== undefined) return
+      this.enqueue(() => this.notify({
+        sessionId: this.agent.session.id,
+        update: {
+          sessionUpdate: 'agent_thought_chunk',
+          messageId: attemptId,
+          content: { type: 'text', text },
+        },
+      }))
+    }
+    try {
+      for await (const chunk of stream) {
+        if (chunk.type === 'reasoning-delta') {
+          if (chunk.text.length > 0) {
+            this.streamedReasoning = true
+            pending += chunk.text
+            if (pending.length >= 320) flush()
+            else if (timer === undefined) timer = setTimeout(flush, 35)
+          }
+        } else if (chunk.type === 'finish') {
+          // Flush before the consumer commits the assistant message, so the
+          // thought update keeps its place ahead of the message projection.
+          flush()
+        }
+        yield chunk
+      }
+    } finally {
+      flush()
+    }
   }
 
   /**

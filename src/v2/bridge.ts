@@ -27,6 +27,7 @@ import type {
 } from '@agentclientprotocol/sdk'
 import type { Context } from '@deepseek-ai/cordis'
 import { brandString } from '@deepseek-ai/dsh-brand'
+import { isAgentLoopRequest } from '@deepseek-ai/dsh-llm'
 import type { Agent, AgentOptions, ModelSelection } from '@deepseek-ai/dsh-agent'
 import type { Session, SessionEvent, SessionId } from '@deepseek-ai/dsh-session'
 import { assistantBlockToAcp, supportsAcpImagePrompts } from '../content.ts'
@@ -161,6 +162,12 @@ export function createV2Agent(ctx: Context, host: V2Host): v2.AgentApp {
     if (event.type === 'session/title') record.record.publishSessionInfo(event.data.title, event.time)
     else record.record.onSessionEvent(session, event)
   })
+
+  ctx.on('llm/stream', (options, next) => {
+    const record = options.sessionId === undefined ? undefined : sessions.get(options.sessionId)?.record
+    if (record === undefined || !isAgentLoopRequest(options)) return next()
+    return record.observeReasoning(next())
+  }, { global: true })
 
   ctx.on('agent/inbox/claimed', ({ agent, message, turn }) => {
     recordForAgent(agent)?.record.onInboxClaimed(message, turn)

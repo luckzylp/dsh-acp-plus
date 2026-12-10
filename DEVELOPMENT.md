@@ -126,6 +126,11 @@ Milestones and decisions are tracked in [PLAN.md](./PLAN.md). Current state:
   `AcpPlusSession.publishSessionInfo` projects `session/title` events as
   `session_info_update` (v1 and v2), and resume/load republish the stored
   title. Covered by `tests/bridge.test.ts`.
+- M12 — streaming reasoning: `AcpPlusSession.observeReasoning` wraps each main
+  agent-loop `llm/stream` and forwards reasoning deltas as
+  `agent_thought_chunk` (batched ~35 ms), skipping the committed reasoning
+  block so the thought appears once. Replay keeps the committed projection.
+  Covered by `tests/bridge.test.ts`.
 - M11 — plan projection: `todo/write` snapshots become ACP
   `plan_update`/`plan_removed` (plan id `plan`) for clients that advertise
   `clientCapabilities.plan`, and the legacy single `plan` update otherwise;

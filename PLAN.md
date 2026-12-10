@@ -425,6 +425,23 @@ session id。
 **验收**：`tests/bridge.test.ts` 的 `publishes a session title as a session-info
 update`；真实 profile 中首轮后客户端线程名更新。
 
+### M12 — 流式模型思考
+
+**目标**：ACP 客户端与 Web 一样，在模型思考过程中实时看到思考内容。
+
+**实现**：
+- `AcpPlusSession.observeReasoning` 包裹每个主 Agent loop 的 `llm/stream`，
+  把 `reasoning-delta` 按约 35 ms 批量投影为 `agent_thought_chunk`；
+  `finish` 前强制 flush，保证思考先于助手消息到达。
+- 已流式发送的思考会跳过对应 committed assistant message 中的 reasoning
+  块，避免重复；`session/load` / v2 replay 仍使用持久化内容。
+- 只处理 `isAgentLoopRequest`，标题/摘要等辅助调用不进入 ACP。
+- 加密推理（如 OpenAI Responses 的 encrypted reasoning）没有可读文本，
+  两端都只能不显示内容。
+
+**验收**：`tests/bridge.test.ts` 的流式思考用例；真实 dsh + glm-5.4 下
+10 秒内收到 175 个思考块后才是最终回答。
+
 ## 3. 缺口 → 机制 映射
 
 | ACP 能力 | 接的机制 | 里程碑 |

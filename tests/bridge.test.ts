@@ -10,6 +10,7 @@ import { createRequire } from 'node:module'
 import { test } from 'node:test'
 import { PROTOCOL_VERSION } from '@agentclientprotocol/sdk'
 import { brandString } from '@deepseek-ai/dsh-brand'
+import type { StreamChunk } from '@deepseek-ai/dsh-llm'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import { makeBridgeHarness, textResponse, waitFor } from './harness.ts'
 
@@ -141,6 +142,37 @@ test('closes one session without affecting its neighbor', async () => {
       assert.equal(candidate.data?.sessionId, first.sessionId)
       return true
     })
+  } finally {
+    await harness.dispose()
+  }
+})
+
+test('streams reasoning before the answer and does not duplicate it', async () => {
+  const reasoningResponse: StreamChunk[] = [
+    { type: 'block-start', index: 0, blockType: 'reasoning' },
+    { type: 'reasoning-delta', index: 0, text: 'Thinking ' },
+    { type: 'reasoning-delta', index: 0, text: 'hard' },
+    { type: 'block-end', index: 0, block: { type: 'reasoning', text: 'Thinking hard' } },
+    { type: 'block-start', index: 1, blockType: 'text' },
+    { type: 'text-delta', index: 1, text: 'answer' },
+    { type: 'block-end', index: 1, block: { type: 'text', text: 'answer' } },
+    { type: 'finish', reason: { kind: 'stop' } },
+  ]
+  const harness = await makeBridgeHarness({ script: [reasoningResponse] })
+  try {
+    await harness.client.initialize({ protocolVersion: PROTOCOL_VERSION, clientCapabilities: {} })
+    const created = await harness.client.newSession({ cwd: process.cwd(), mcpServers: [] })
+    await harness.client.prompt({
+      sessionId: created.sessionId,
+      prompt: [{ type: 'text', text: 'think' }],
+    })
+
+    const thoughts = harness.updates.filter(update => update.sessionUpdate === 'agent_thought_chunk')
+    assert.equal(thoughts.length, 1, 'the live stream and the committed message must not duplicate a thought')
+    assert.deepEqual((thoughts[0] as { content: unknown }).content, { type: 'text', text: 'Thinking hard' })
+    const thoughtIndex = harness.updates.findIndex(update => update.sessionUpdate === 'agent_thought_chunk')
+    const messageIndex = harness.updates.findIndex(update => update.sessionUpdate === 'agent_message_chunk')
+    assert.ok(thoughtIndex >= 0 && messageIndex > thoughtIndex, 'reasoning must arrive before the answer')
   } finally {
     await harness.dispose()
   }

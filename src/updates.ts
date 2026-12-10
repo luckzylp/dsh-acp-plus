@@ -20,17 +20,20 @@ import { assistantBlockToAcp } from './content.ts'
  * @param ctx - bridge context carrying attachment and token-meter services.
  * @param session - durable session used for context pressure.
  * @param event - committed assistant message event.
+ * @param options - `includeReasoning: false` when the live stream already
+ *   delivered the attempt's thoughts.
  * @returns ordered standard thought, message, and optional usage updates.
  */
 export async function assistantUpdates(
   ctx: Context,
   session: Session,
   event: SessionEvent<'assistant/message'>,
+  options: { includeReasoning?: boolean } = {},
 ): Promise<SessionUpdate[]> {
   const updates: SessionUpdate[] = []
   for (const block of event.data.message.content) {
     if (block.type === 'reasoning') {
-      if (block.text.length > 0) {
+      if (options.includeReasoning !== false && block.text.length > 0) {
         updates.push({
           sessionUpdate: 'agent_thought_chunk',
           messageId: event.data.message.id,
