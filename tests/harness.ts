@@ -17,9 +17,15 @@ import {
   client as createAcpClientApp,
   methods,
   ndJsonStream,
-  type Agent as AcpAgent,
+  type CancelNotification,
+  type CloseSessionRequest,
+  type CloseSessionResponse,
   type CreateElicitationRequest,
   type CreateElicitationResponse,
+  type InitializeRequest,
+  type InitializeResponse,
+  type ListSessionsRequest,
+  type ListSessionsResponse,
   type LoadSessionRequest,
   type LoadSessionResponse,
   type PromptRequest,
@@ -30,6 +36,10 @@ import {
   type ResumeSessionResponse,
   type SendRequestOptions,
   type SessionNotification,
+  type NewSessionRequest,
+  type NewSessionResponse,
+  type SetSessionConfigOptionRequest,
+  type SetSessionConfigOptionResponse,
   type SetSessionModeRequest,
   type SetSessionModeResponse,
   type Stream,
@@ -238,20 +248,20 @@ export type CapturedUpdate = SessionNotification['update']
 
 /** Stable-v1 client methods exercised by the bridge tests. */
 export interface BridgeClient {
-  initialize: NonNullable<AcpAgent['initialize']>
-  newSession: NonNullable<AcpAgent['newSession']>
-  listSessions: NonNullable<AcpAgent['listSessions']>
+  initialize: (params: InitializeRequest) => Promise<InitializeResponse>
+  newSession: (params: NewSessionRequest) => Promise<NewSessionResponse>
+  listSessions: (params: ListSessionsRequest) => Promise<ListSessionsResponse>
   /** Normalized to always resolve a response object; the SDK type also allows void. */
   loadSession: (params: LoadSessionRequest) => Promise<LoadSessionResponse>
   /** Normalized to always resolve a response object; the SDK type also allows void. */
   resumeSession: (params: ResumeSessionRequest) => Promise<ResumeSessionResponse>
-  closeSession: NonNullable<AcpAgent['closeSession']>
-  setSessionConfigOption: NonNullable<AcpAgent['setSessionConfigOption']>
+  closeSession: (params: CloseSessionRequest) => Promise<CloseSessionResponse>
+  setSessionConfigOption: (params: SetSessionConfigOptionRequest) => Promise<SetSessionConfigOptionResponse>
   setSessionMode: (params: SetSessionModeRequest) => Promise<SetSessionModeResponse>
   prompt: (params: PromptRequest, options?: SendRequestOptions) => Promise<PromptResponse>
   /** Custom `_session/steering` extension request. */
   steer: (params: { sessionId: string; prompt: unknown; _meta?: unknown }) => Promise<unknown>
-  cancel: NonNullable<AcpAgent['cancel']>
+  cancel: (params: CancelNotification) => Promise<void>
 }
 
 /** Captured agent-preset traffic for preset tests. */

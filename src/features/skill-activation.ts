@@ -95,7 +95,7 @@ export async function prefixedSkillMessages(
   for (const name of names) {
     let skill: SkillDefinition | undefined
     try {
-      skill = await skills.get(name, { cwd, scope: agent, signal })
+      skill = await skills.get(name, { scope: agent, signal, ...cwd === undefined ? {} : { cwd } })
     } catch (error: unknown) {
       if (signal.aborted) throw error
       ctx.logger.warn(`acp-plus: skill lookup failed for ${name}: ${String(error)}`)

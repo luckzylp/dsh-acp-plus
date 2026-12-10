@@ -28,6 +28,7 @@ module.
 │   ├── check.mjs                 # tsc, project files only
 │   ├── release-check.mjs         # lib/manifest/profile/peer checks
 │   ├── run-tests.mjs             # esbuild-bundled tests -> node --test (keyless)
+│   ├── tck.mjs                   # build the conformance fixture, run acp-tck
 │   └── smoke-client.mjs          # end-to-end ACP client against a real dsh
 ├── src/
 │   ├── index.ts                  # bridge plugin entry: wire, handlers, teardown
@@ -41,6 +42,9 @@ module.
 │   ├── providers.ts              # import another profile's llm-pi-ai routes + default model
 │   ├── provider-profiles.ts      # pure readers for those profile patches
 │   ├── updates.ts                # session/event -> session/update projection
+│   ├── v2/
+│   │   ├── bridge.ts             # ACP v2 (Preview) app: session states, replay, idempotency
+│   │   └── updates.ts            # v1 projection -> v2 update vocabulary
 │   └── features/                 # one module per gap closed vs native
 └── tests/                        # test strategy in tests/README.md
 ```
@@ -85,6 +89,7 @@ Breaking one of these breaks the bridge in ways that are hard to diagnose.
 | `src/features/agent-presets.ts` | Increment: `DSH_ACP_AGENT_PRESET` preset binding |
 | `src/features/commands.ts`, `modes.ts`, `elicitation.ts` | Increment: commands, modes, elicitation |
 | `src/features/steering.ts` | Increment: `_session/steering` mid-turn injection |
+| `src/v2/bridge.ts`, `src/v2/updates.ts` | Increment: ACP v2 Preview surface (no native counterpart) |
 
 `tests/parity.test.ts` drives both bridges over the same scripted input and
 compares the committed `session/update` sequences.
@@ -105,6 +110,22 @@ Milestones and decisions are tracked in [PLAN.md](./PLAN.md). Current state:
 - M6 — release/packaging; `lib/` is committed so git installs need no build
   step; peers pinned and checked.
 - M7 — `_session/steering` mid-turn injection.
+- M8 — SDK 2.13 (stable ACP v1 app API) plus ACP TCK conformance: the pinned
+  v1 suite reports CONFORMANT, run in CI against the deterministic fixture.
+  Session lifecycle errors now use `-32002` + `data.sessionId`, and
+  `session/load` / `session/resume` / `session/close` are idempotent, matching
+  Claude Code's ACP adapter.
+- M9 — ACP v2 (Preview) served alongside v1 through the SDK protocol router.
+  v2 reuses the same durable sessions; `src/v2/updates.ts` translates the v1
+  projections, while `src/v2/bridge.ts` owns the v2 turn contract:
+  insertion-acknowledged prompts, `state_update` snapshots, replay via
+  `session/resume` + `replay_complete`, held prompts, and `idempotencyKey`
+  records. CI runs both TCK suites in a matrix.
+- M10 — automatic session titles: the base profile's first-prompt title
+  provider is enabled for `acp-plus` and `overlay-on-native-acp.yml`,
+  `AcpPlusSession.publishSessionInfo` projects `session/title` events as
+  `session_info_update` (v1 and v2), and resume/load republish the stored
+  title. Covered by `tests/bridge.test.ts`.
 
 ## Development commands
 
@@ -115,6 +136,8 @@ npm install --ignore-scripts --legacy-peer-deps
 
 npm run check          # tsc, project files only (paths resolve to ../deepseek-harness)
 npm test               # keyless: esbuild-bundled tests -> node --test
+npm run tck            # ACP v1 Test Compatibility Kit against the deterministic fixture
+npm run tck:v2         # ACP v2 (Preview) conformance suite
 npm run build          # esbuild -> lib/ (@deepseek-ai/* stay external)
 npm run release:check  # build + lib/manifest/profile/peer checks
 
@@ -130,7 +153,23 @@ DSH_BIN="pnpm dsh" node scripts/smoke-client.mjs
 ```
 
 The TypeScript `paths` map points at the sibling `../deepseek-harness` checkout,
-so `npm run check` and `npm test` typecheck and bundle against harness source.
+so `npm run check`, `npm test`, and the conformance fixture bundle typecheck and
+bundle against harness source. The harness declares `node >=24.9`, so use Node 24
+for development even though the published bundle targets Node 22. CI checks out
+that sibling at `dsh-v0.2.2-rc.1` (the peer range's floor) before installing
+anything.
+
+### Conformance fixture
+
+`tests/tck/fixture-agent.ts` is a standalone stdio agent: it mounts the same
+bridge, Agent loop, and JSONL persistence as production, registers a scripted
+`LlmAdapter` under the `mock` route, and answers every prompt deterministically.
+Prompts containing `TCK_CANCEL_MARKER` stream until the turn is cancelled, which
+is what makes the cancel requirements observable. `scripts/tck.mjs` bundles it
+to `.test-build/tck-agent.mjs` and runs `acp-tck` against it, forwarding any
+arguments to the TCK. The fixture deliberately mounts no Web, workspace, MCP
+stub, or approval UI, and it exercises the real MCP client for `session/new`
+server declarations.
 Runtime never uses those paths; a profile resolves the peers from its own dsh
 installation.
 

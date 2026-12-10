@@ -93,14 +93,17 @@ test('advertises session/load when enabled and rejects unusable ids', async () =
       sessionId: 'missing-session',
       cwd: process.cwd(),
       mcpServers: [],
-    })), /not loadable/)
+    })), /Resource not found/)
 
+    // Loading a session that is already live is a no-op that returns the
+    // current state instead of replaying history into the same client.
     const created = await harness.client.newSession({ cwd: process.cwd(), mcpServers: [] })
-    await assert.rejects(Promise.resolve(harness.client.loadSession({
+    const reloaded = await harness.client.loadSession({
       sessionId: created.sessionId,
       cwd: process.cwd(),
       mcpServers: [],
-    })), /already active/)
+    })
+    assert.deepEqual(reloaded.configOptions?.map(option => option.id), created.configOptions?.map(option => option.id))
   } finally {
     await harness.dispose()
   }

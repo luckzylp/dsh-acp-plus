@@ -1,6 +1,11 @@
 /**
  * Extended Agent Client Protocol server over JSON-RPC stdio.
  *
+ * One SDK protocol router owns the connection: it negotiates ACP v1 (stable)
+ * or ACP v2 (Preview) at `initialize` and forwards every later message to the
+ * version's app. The v1 surface is implemented here; `src/v2/bridge.ts` serves
+ * the v2 turn contract over the same durable sessions.
+ *
  * A protocol driver: it consumes core services (`agents`, `sessions`,
  * `sessionPersistence`, `llm`) and owns only the wire. It is not a core seam —
  * there is no `ctx.acp` to implement — so it mounts like any other Cordis
@@ -26,6 +31,8 @@ import type { Session, SessionId } from '@deepseek-ai/dsh-session'
 // Side-effect type import: declaration-merges the deployment default-model service.
 import type {} from '@deepseek-ai/dsh-agent-default-model'
 import type {} from '@deepseek-ai/dsh-session-persistence'
+// Declaration-merges the optional session-title service and its `session/title` event.
+import type {} from '@deepseek-ai/dsh-session-title'
 // Type import: declaration-merges `ctx.workspaceRegistry` and names its service.
 import type { WorkspaceRegistry } from '@deepseek-ai/dsh-workspace'
 // Side-effect type import: declaration-merges the approval waterfall answered below.
@@ -64,6 +71,7 @@ import {
   type SessionNotification,
   type Stream,
 } from '@agentclientprotocol/sdk'
+import { agentProtocolRouter, methods as v2Methods, type AgentContext as V2AgentContext } from '@agentclientprotocol/sdk/experimental/v2'
 import { Config, resolveSpec, type AcpPlusConfig, type AcpPlusSpec } from './config.ts'
 import { supportsAcpImagePrompts } from './content.ts'
 import {
@@ -88,6 +96,7 @@ import { AcpPlusMcpConfigError } from './mcp.ts'
 import { AcpPlusModelConfigError } from './model-control.ts'
 import type { DefaultSelection } from './provider-profiles.ts'
 import { AcpPlusSession } from './sessions.ts'
+import { createV2Agent } from './v2/bridge.ts'
 import { usageUpdate } from './updates.ts'
 
 export { Config }
@@ -223,6 +232,18 @@ export function apply(ctx: Context, config: AcpPlusConfig): void {
     }
   }
 
+  /** The optional title service; absent in compositions without dsh-session-title. */
+  interface SessionTitleView {
+    get(session: Session): { title: string; updatedAt: number } | undefined
+  }
+
+  /** Publish a resumed session's stored title, when the composition records one. */
+  const publishStoredTitle = (record: AcpPlusSession): void => {
+    const titles = ctx.get('sessionTitle' as never) as SessionTitleView | undefined
+    const snapshot = titles?.get(record.agent.session)
+    if (snapshot !== undefined) record.publishSessionInfo(snapshot.title, snapshot.updatedAt)
+  }
+
   ctx.inject(['workspaceRegistry'], (injected) => {
     workspaceRegistry = injected.workspaceRegistry
     for (const queued of pendingWorkspaceAttachments.splice(0)) {
@@ -278,9 +299,14 @@ export function apply(ctx: Context, config: AcpPlusConfig): void {
 
   const requireSession = (sessionId: SessionId): AcpPlusSession => {
     const record = sessions.get(sessionId)
-    if (record === undefined) throw invalidParams(`unknown session: ${sessionId}`)
+    if (record === undefined) throw RequestError.sessionNotFound(sessionId)
     return record
   }
+
+  /** Routed ACP v1 connection; assigned by the v1 app's connect handler. */
+  let conn: AgentContext = undefined as unknown as AgentContext
+  /** Routed ACP v2 connection, when the client negotiated v2. */
+  let v2Conn: V2AgentContext | undefined
 
   /** Ordered `session/update` delivery; transport failure is logged, never fatal to Agent work. */
   const notify = async (notification: SessionNotification): Promise<void> => {
@@ -315,7 +341,7 @@ export function apply(ctx: Context, config: AcpPlusConfig): void {
   // Client-declared interaction surfaces. Commands and modes are additive and
   // client-visible only; elicitation requires the client's form capability.
   ctx.on('user-questions/request', (request, next) => {
-    if (!clientElicitationSupport || request.agent === undefined) return next()
+    if (v2Conn !== undefined || !clientElicitationSupport || request.agent === undefined) return next()
     const record = ownedRecord(request.agent)
     if (record === undefined) return next()
     return answerWithElicitation(elicitationHost, record.agent.session.id, request)
@@ -334,7 +360,11 @@ export function apply(ctx: Context, config: AcpPlusConfig): void {
 
   ctx.on('session/event', (session, event) => {
     const record = sessions.get(session.header.id)
-    if (record?.ownsSession(session) === true) record.onSessionEvent(session, event)
+    if (record?.ownsSession(session) !== true) return
+    // The harness's first-prompt title provider logs `session/title`; clients
+    // render it as the thread name through the standard session-info update.
+    if (event.type === 'session/title') record.publishSessionInfo(event.data.title, event.time)
+    else record.onSessionEvent(session, event)
   })
 
   ctx.on('agent/inbox/claimed', ({ agent, message, turn }) => {
@@ -365,6 +395,29 @@ export function apply(ctx: Context, config: AcpPlusConfig): void {
         request.reason?.startsWith('escalate sandbox to ') === true
         && await record.isPreApprovedEscalation(request.toolName, callId)
       ) return 'allowed-once' as const
+      if (v2Conn !== undefined) {
+        const { outcome } = await v2Conn.request(v2Methods.client.session.requestPermission, {
+          sessionId: record.agent.session.id,
+          title: `Allow ${request.toolName ?? 'tool'}?`,
+          subject: {
+            type: 'tool_call',
+            toolCall: {
+              toolCallId: callId,
+              title: request.toolName ?? 'Tool call',
+              kind: 'other',
+              status: 'pending',
+            },
+          },
+          options: [
+            { optionId: 'allow-once', name: 'Allow once', kind: 'allow_once' },
+            { optionId: 'reject-once', name: 'Reject', kind: 'reject_once' },
+          ],
+        })
+        if (outcome.outcome === 'cancelled') return 'cancelled' as const
+        return outcome.outcome === 'selected' && outcome.optionId === 'allow-once'
+          ? 'allowed-once' as const
+          : 'rejected' as const
+      }
       const params: RequestPermissionRequest = {
         sessionId: record.agent.session.id,
         toolCall: { toolCallId: callId },
@@ -390,7 +443,9 @@ export function apply(ctx: Context, config: AcpPlusConfig): void {
       clientElicitationSupport = params.clientCapabilities?.elicitation?.form != null
       return {
         protocolVersion: PROTOCOL_VERSION,
-        agentInfo: { name: 'dsh-acp-plus', version: AGENT_VERSION },
+        // Human-readable title for end-user UI, matching the shape Claude
+        // Code's ACP adapter reports (clients show it instead of the id).
+        agentInfo: { name: 'dsh-acp-plus', title: 'DeepSeek Harness', version: AGENT_VERSION },
         agentCapabilities: {
           // `load` is this bridge's increment over native `resume`; it is only
           // advertised when the deployment opted in and the handler serves it.
@@ -518,14 +573,21 @@ export function apply(ctx: Context, config: AcpPlusConfig): void {
       await awaitProviderRoutes()
       const additionalDirectories = await authorizeWorkspace(params)
       const sessionId = brandString<SessionId>(params.sessionId)
-      if (sessions.has(sessionId) || activating.has(sessionId) || ctx.sessions.get(sessionId) !== undefined) {
+      // Re-opening a session that is already live on this connection is a
+      // no-op: the history is already in the client, so no replay is sent and
+      // the response simply carries the live state (ACP-LOAD-001/002).
+      const live = sessions.get(sessionId)
+      if (live !== undefined) {
+        return { configOptions: await live.configOptions(signal), ...modesOption(live) }
+      }
+      if (activating.has(sessionId) || ctx.sessions.get(sessionId) !== undefined) {
         throw invalidParams(`session is already active: ${sessionId}`)
       }
       activating.add(sessionId)
       return (async (): Promise<ResumeSessionResponse> => {
         const persisted = (await persistence.stat(sessionId, { signal }))?.header
         if (persisted === undefined || persisted.origin === 'subagent' || persisted.parentSession !== undefined) {
-          throw invalidParams(`session is not resumable: ${sessionId}`)
+          throw RequestError.sessionNotFound(sessionId)
         }
         if (!await sameDirectory(persisted.cwd, params.cwd)) {
           throw invalidParams(`session cwd does not match: ${params.cwd}`)
@@ -561,6 +623,7 @@ export function apply(ctx: Context, config: AcpPlusConfig): void {
           throw internalError('connection closed during session/resume')
         }
         await attachWorkspace(record.agent.session, params.cwd)
+        publishStoredTitle(record)
         sessions.set(sessionId, record)
         try {
           publishCommandsAfterResponse(record)
@@ -579,14 +642,21 @@ export function apply(ctx: Context, config: AcpPlusConfig): void {
       if (!spec.features.sessionLoad) throw invalidParams('session/load is not enabled by this deployment')
       const additionalDirectories = await authorizeWorkspace(params)
       const sessionId = brandString<SessionId>(params.sessionId)
-      if (sessions.has(sessionId) || activating.has(sessionId) || ctx.sessions.get(sessionId) !== undefined) {
+      // Re-loading a session that is already live on this connection is a
+      // no-op: the client already has the transcript, so nothing is replayed
+      // and the response carries the live state (ACP-LOAD-001/002).
+      const live = sessions.get(sessionId)
+      if (live !== undefined) {
+        return { configOptions: await live.configOptions(signal), ...modesOption(live) }
+      }
+      if (activating.has(sessionId) || ctx.sessions.get(sessionId) !== undefined) {
         throw invalidParams(`session is already active: ${sessionId}`)
       }
       activating.add(sessionId)
       return (async (): Promise<LoadSessionResponse> => {
         const persisted = (await persistence.stat(sessionId, { signal }))?.header
         if (persisted === undefined || persisted.origin === 'subagent' || persisted.parentSession !== undefined) {
-          throw invalidParams(`session is not loadable: ${sessionId}`)
+          throw RequestError.sessionNotFound(sessionId)
         }
         if (!await sameDirectory(persisted.cwd, params.cwd)) {
           throw invalidParams(`session cwd does not match: ${params.cwd}`)
@@ -635,6 +705,7 @@ export function apply(ctx: Context, config: AcpPlusConfig): void {
         // the request channel instead of interleaving with replay.
         const pressure = usageUpdate(ctx, record.agent.session)
         if (pressure !== undefined) await notify({ sessionId, update: pressure })
+        publishStoredTitle(record)
         sessions.set(sessionId, record)
         try {
           publishCommandsAfterResponse(record)
@@ -695,7 +766,10 @@ export function apply(ctx: Context, config: AcpPlusConfig): void {
     async closeSession(params: CloseSessionRequest): Promise<CloseSessionResponse> {
       assertOpen()
       const sessionId = brandString<SessionId>(params.sessionId)
-      const record = requireSession(sessionId)
+      // `session/close` is idempotent: a session that is already closed (or
+      // never existed on this connection) still resolves with the empty result.
+      const record = sessions.get(sessionId)
+      if (record === undefined) return {}
       try {
         await record.close('ACP session closed')
       } catch (error: unknown) {
@@ -722,7 +796,25 @@ export function apply(ctx: Context, config: AcpPlusConfig): void {
     Writable.toWeb(process.stdout) as WritableStream<Uint8Array>,
     Readable.toWeb(process.stdin) as ReadableStream<Uint8Array>,
   )
+  const v2App = createV2Agent(ctx, {
+    spec,
+    configuredAgentPreset,
+    awaitProviderRoutes,
+    initialSelection,
+    sessionAgentOptions,
+    authorizeWorkspace,
+    attachWorkspace,
+    registerClient: (client) => {
+      v2Conn = client
+      if (client !== undefined) conn = undefined as unknown as AgentContext
+    },
+  })
+
   const app = createAcpAgentApp({ name: 'dsh-acp-plus' })
+    .onConnect(connection => {
+      conn = connection.client
+      v2Conn = undefined
+    })
     .onRequest(methods.agent.initialize, ({ params }) => implementation.initialize(params))
     .onRequest(methods.agent.authenticate, async ({ params }) => {
       await implementation.authenticate(params)
@@ -738,8 +830,7 @@ export function apply(ctx: Context, config: AcpPlusConfig): void {
     .onRequest(methods.agent.session.prompt, ({ params, signal }) => implementation.prompt(params, signal))
     .onRequest(STEERING_METHOD, parseSteeringRequest, ({ params }) => implementation.steerSession(params))
     .onNotification(methods.agent.session.cancel, ({ params }) => implementation.cancel(params))
-  const connection = app.connect(stream)
-  const conn: AgentContext = connection.client
+  const connection = agentProtocolRouter().withV1(app).withV2(v2App).connect(stream)
 
   let quiescing: Promise<void> | undefined
   const quiesce = (): Promise<void> => {

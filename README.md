@@ -19,6 +19,11 @@ dsh --profile acp-plus
 - **Standard ACP v1** — sessions (`new` / `list` / `resume` / `close`), prompts
   and cancellation, model and reasoning-effort config options, MCP servers
   (stdio and streamable HTTP), images, permissions, usage, and tool updates.
+- **ACP v2 (Preview)** — a client that requests protocol version 2 at
+  `initialize` is served the draft v2 surface on the same connection:
+  insertion-acknowledged prompts, `state_update` turn snapshots, history
+  replay through `session/resume` + `replay_complete`, `idempotencyKey`
+  retries, and the v2 `capabilities.session` shape. v1 clients are unaffected.
 - **`session/load`** — reopen a persisted session, replay its transcript, and
   continue prompting across process restarts.
 - **Additional directories** — declare extra workspace roots on a session;
@@ -53,6 +58,12 @@ dsh --profile acp-plus
   Models page appear as grouped choices in the ACP model picker instead of only
   offering the DeepSeek route. The same import reads that profile's
   `agent-default-model` row, so the ACP default route follows it.
+- **Automatic session titles** — the base profile's first-prompt title
+  provider names each session from its first user message, and the bridge
+  publishes it as the standard `session_info_update` (Zed thread name, IDE
+  session list). A resumed session republishes its stored title. The provider
+  is a cheap auxiliary completion on the session's own route; a provider
+  failure leaves the harness's local fallback title in place.
 - **Skills as slash commands** — user-invocable skills are published in the
   client's `/` command list under `/skills:<name>`, keeping them distinct from
   agent commands. Selecting one sends the prefixed name; the bridge injects the
@@ -249,6 +260,31 @@ process that attaches a session cannot notify it, and the next Web-side write
 republishes a snapshot without that session. The supported arrangement is to
 let the **Web profile** own grouping and set `workspaceAttach: false` on the
 ACP side.
+
+### Session titles
+
+The `acp-plus` profile keeps the base composition's
+`session-title-first-prompt-llm` row enabled. It asks the session's own model
+for a short title from the first user message (one auxiliary completion,
+logged as `session/title`), falls back to a local deterministic title on
+failure, and the bridge forwards every accepted title as
+`session_info_update`. `session/resume` and `session/load` republish the
+stored title.
+
+Tune the provider in the profile patch (the same keys dsh-base documents):
+
+```yaml
+- id: session-title-llm
+  config:
+    targetWords: 5
+    targetCjkCharacters: 10
+    maxInputBytes: 4096
+    maxOutputTokens: 4096
+    timeoutMs: 60000
+```
+
+Set `disabled: true` on that row to opt out; the bridge then simply publishes
+no title updates.
 
 ### Workspace grouping with the Web profile
 
@@ -468,6 +504,63 @@ reflected immediately; `size` is the current route's context window. Identical
 consecutive readings are suppressed, and `session/load` publishes one final
 reading after replay.
 
+## ACP conformance (acp-tck)
+
+The [ACP Test Compatibility Kit](https://github.com/agentclientprotocol/acp-tck)
+drives an agent over stdio and reports which protocol requirements pass. The
+repository ships a deterministic fixture agent for that run: it mounts this
+bridge, the real Agent loop, and real session persistence, but answers model
+turns with a scripted adapter, so conformance needs no provider credentials.
+
+```sh
+npm run tck                                      # full v1 suite
+npm run tck:v2                                   # full v2 (Preview) suite
+npm run tck -- -k initialize                     # a pytest selection
+npm run tck -- --report-json acp-tck-report.json # machine-readable report
+```
+
+The run pins `acp-tck` to `v0.5.0` (override with `ACP_TCK_REF`) and needs
+[uv](https://docs.astral.sh/uv/) on `PATH` (override with `UVX`). Both the
+unit-test bundle and the fixture bundle resolve `@deepseek-ai/*` through the
+sibling `../deepseek-harness` checkout, so keep it next to this repository.
+The pinned `v0.5.0` v1 suite currently reports **CONFORMANT**: all mandatory
+requirements pass, with later-suite features the bridge does not advertise
+(`session/delete`, `session/archive`, `session/options`, `systemPrompt`,
+subagents, auth) correctly skipped. The v2 suite currently reports
+**CONFORMANT** as well (0 mandatory, capability, or advisory failures), with
+rows for v2 features this bridge does not advertise correctly skipped. v2 is
+a draft, so its rows track a moving target.
+
+The TCK is experimental and a passing run is not an official ACP conformance
+statement. CI runs both suites on every push and pull request
+(`.github/workflows/ci.yml`) and uploads each JSON report.
+
+### Claude Code protocol parity
+
+Wire behaviour follows the same choices as Claude Code's ACP adapter
+(`claude-agent-acp`) where the protocol leaves room:
+
+- `initialize` reports a machine `name`, a human `title`, and the standard
+  capability object; features are advertised only when the deployment actually
+  serves them.
+- Session-scoped requests naming an unknown or closed session fail with ACP
+  `-32002` and `data.sessionId` (not `-32602`), so clients can tell "gone"
+  from "malformed".
+- `session/load` and `session/resume` are idempotent for a session that is
+  already live on the connection: they return its current config state instead
+  of replaying history into a client that already has it.
+- `session/close` is idempotent: closing a closed or unknown session resolves
+  with `{}`.
+- Tool calls carry ACP `kind` (execute / read / edit / search / fetch / other)
+  plus a human title, config options are ordered for the client toolbar
+  (permission, mode, effort, model), and context usage is published as
+  `usage_update`.
+
+Deliberate differences are capability-level, not wire-level: this bridge does
+not offer durable permission grants or client-hosted terminals, and it does
+not advertise `session/delete`, `session/archive`, or `session/options`
+because the harness has no backing store for them yet.
+
 ## Relationship to the native bridge
 
 The shipped `@deepseek-ai/dsh-acp` is automation-only by design. This project
@@ -486,9 +579,18 @@ keeps its protocol semantics and extends them:
 
 ## Compatibility
 
+- Built on `@agentclientprotocol/sdk` 2.13.2: the stable v1 app API for the
+  v1 surface and `experimental/v2` behind the SDK's protocol router, which
+  negotiates one version per connection at `initialize`.
 - Standard ACP v1 plus the advertised session capabilities and the
   `_session/steering` extension; clients that do not know an extension ignore
   it.
+- ACP v2 is Preview. The served surface is the session baseline (new / list /
+  resume / close / prompt / cancel / set_config_option), history replay, and
+  state snapshots. v2-only features the harness has no backing for — fork,
+  delete, archive, status, `session/options`, providers, subagents,
+  client-hosted terminals, and `systemPrompt` — are not advertised. Elicitation
+  is v1-only for now.
 - All `@deepseek-ai/dsh-*` peers are pinned to `^0.2.2-rc.1` and checked by
   dsh's plugin preflight. On a different harness version, grant the
   exact-version exemption the diagnostic describes

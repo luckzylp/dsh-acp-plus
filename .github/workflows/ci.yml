@@ -1,0 +1,93 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  # The harness checkout supplies the `@deepseek-ai/*` sources every test and
+  # the conformance fixture bundle typecheck against.
+  HARNESS_REF: dsh-v0.2.2-rc.1
+
+jobs:
+  test:
+    name: Unit tests and checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out this bundle
+        uses: actions/checkout@v4
+        with:
+          path: dsh-acp-plus
+      - name: Check out the harness source
+        uses: actions/checkout@v4
+        with:
+          repository: deepseek-ai/deepseek-harness
+          ref: ${{ env.HARNESS_REF }}
+          path: deepseek-harness
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Install dev dependencies
+        working-directory: dsh-acp-plus
+        # Peer packages come from the sibling harness checkout, not npm.
+        run: npm install --ignore-scripts --legacy-peer-deps
+      - name: Typecheck project sources
+        working-directory: dsh-acp-plus
+        run: npm run check
+      - name: Run unit tests
+        working-directory: dsh-acp-plus
+        run: npm test
+      - name: Build the bundle
+        working-directory: dsh-acp-plus
+        run: npm run build
+      - name: Validate the release manifest
+        working-directory: dsh-acp-plus
+        run: node scripts/release-check.mjs
+
+  tck:
+    name: ACP conformance (v${{ matrix.protocol }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        protocol: [1, 2]
+    steps:
+      - name: Check out this bundle
+        uses: actions/checkout@v4
+        with:
+          path: dsh-acp-plus
+      - name: Check out the harness source
+        uses: actions/checkout@v4
+        with:
+          repository: deepseek-ai/deepseek-harness
+          ref: ${{ env.HARNESS_REF }}
+          path: deepseek-harness
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.13.13"
+      - name: Install dev dependencies
+        working-directory: dsh-acp-plus
+        run: npm install --ignore-scripts --legacy-peer-deps
+      - name: Run the ACP Test Compatibility Kit
+        working-directory: dsh-acp-plus
+        run: npm run tck -- --protocol-version ${{ matrix.protocol }} --report-json acp-tck-v${{ matrix.protocol }}.json
+      - name: Upload the conformance report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: acp-tck-v${{ matrix.protocol }}
+          path: dsh-acp-plus/acp-tck-v${{ matrix.protocol }}.json
+          if-no-files-found: ignore

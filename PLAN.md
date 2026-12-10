@@ -75,7 +75,7 @@ presentation 数据塞进 wire；提供 DSH 专属协议扩展（客户端只应
 `tests/bridge.test.ts` 用官方 SDK 跑通：握手、`session/new` → prompt → 提交输出 →
 `end_turn`、`session/cancel` → `cancelled`、非广告内容拒绝、close 后 `list` 分页。
 
-**验收**：用 `@agentclientprotocol/sdk` 的 `ClientSideConnection` 连上本服务器，
+**验收**：用 `@agentclientprotocol/sdk` 2.13 的 `client()` app API 连上本服务器，
 `initialize` → `session/new` → `session/prompt("say hi")` → 收到
 `agent_message_chunk` → `stopReason` 正确；`session/cancel` 中途取消得到
 `cancelled`。
@@ -387,6 +387,44 @@ agentclientprotocol org adapters，zeron 的 ACP driver 消费：客户端在
 
 ---
 
+### M9 — ACP v2（Preview）
+
+**目标**：同一条 stdio 连接按 `initialize` 协商的版本提供 v1 或 v2；v2 复用同一批
+DSH 会话，不复制持久化语义。
+
+**实现**：
+- SDK 2.13.2 的 `agentProtocolRouter().withV1(...).withV2(...)` 负责版本选择；v1
+  仍走 stable app API，v2 走 `experimental/v2`。
+- `src/v2/updates.ts` 把既有 v1 投影翻译成 v2 词汇（`agent_message_chunk`、
+  `tool_call_update`、`configId`/`groupId` 等）；`plan_update` 暂不发送。
+- `src/v2/bridge.ts` 负责 v2 回合契约：`session/prompt` 先返回 user `messageId`，
+  随后用 `state_update`（running / idle + stopReason）报告进度与完成；
+  `session/resume` 支持 `replayFrom: {type:"start"}`，回放后发
+  `replay_complete` 再发当前状态快照；`idempotencyKey`、并发 prompt 排队、
+  幂等 `session/close` 均按 v2 文档实现。
+- 未广告 v2 专属能力：fork / delete / archive / status / options / providers /
+  subagents / client terminal / `systemPrompt`；elicitation 暂仅 v1。
+
+**验收**：`npm run tck:v2`（`acp-tck@v0.5.0 --protocol-version 2`）针对确定性
+fixture 运行；CI 用 v1/v2 矩阵同时跑两套。
+
+### M10 — 自动会话标题
+
+**目标**：客户端（Zed 线程名、IDE 会话列表）自动获得会话标题，而不是只显示
+session id。
+
+**实现**：
+- ACP profile 不再禁用 dsh-base 的 `session-title-first-prompt-llm`；它用会话
+  自己的模型对首条用户消息生成一次辅助标题，失败时使用本地确定性 fallback。
+- `AcpPlusSession.publishSessionInfo` 把 `session/title` 事件投影为标准的
+  `session_info_update`（v1/v2 共用）；重复标题去重。
+- `session/resume` / `session/load` 在恢复后重发已存标题；v2 的 resume
+  `session_info_update` 同样携带 title/updatedAt。
+- 关闭方式：在 profile 中把 `session-title-llm` 设为 `disabled: true`。
+
+**验收**：`tests/bridge.test.ts` 的 `publishes a session title as a session-info
+update`；真实 profile 中首轮后客户端线程名更新。
+
 ## 3. 缺口 → 机制 映射
 
 | ACP 能力 | 接的机制 | 里程碑 |
@@ -434,7 +472,7 @@ agentclientprotocol org adapters，zeron 的 ACP driver 消费：客户端在
 **待决策**（实现前记录决定与理由）：
 
 - [ ] D1 `additionalDirectories` 的批准粒度（会话级 vs 目录级）
-- [x] D2 elicitation 采用 ACP 标准 `elicitation/create` form 模式（SDK 1.4.0 已提供
+- [x] D2 elicitation 采用 ACP 标准 `elicitation/create` form 模式（SDK 2.13.2 已提供
   `methods.client.elicitation.create` 与 `clientCapabilities.elicitation.form`），
   不引入自定义扩展方法。见 §2 M5。
 - [ ] D3 是否提供 `session/delete`（原生没有；涉及持久化语义）

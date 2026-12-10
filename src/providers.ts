@@ -110,7 +110,8 @@ async function importProviders(
   }
   // Publish the route even when a source defines no providers: the bridge's
   // readiness gate is also where its default selection settles.
-  state.defaultSelection = defaultSelection
+  if (defaultSelection === undefined) delete state.defaultSelection
+  else state.defaultSelection = defaultSelection
   const providers: ProviderProfiles = { ...imported, ...explicit }
   if (Object.keys(providers).length === 0) return
 

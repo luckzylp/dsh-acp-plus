@@ -15,9 +15,12 @@
     personaPrefix: >-
       You are a coding agent powered by the {{model}} model.
 
-# The transport owns stdout and there is no browser to serve titles to.
+# ACP clients render the session title (Zed's thread name, IDE session
+# lists), so keep the base profile's first-prompt title provider enabled. The
+# bridge publishes its `session/title` events as standard
+# `session_info_update` notifications.
 - id: session-title-llm
-  disabled: true
+  disabled: false
 
 - id: hmr
   disabled: true

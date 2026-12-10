@@ -14,7 +14,7 @@ import { PROTOCOL_VERSION } from '@agentclientprotocol/sdk'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import { ToolCallId, type StreamChunk } from '@deepseek-ai/dsh-llm'
 import type { SessionId } from '@deepseek-ai/dsh-session'
-import { defineContentToolFixture } from '@deepseek-ai/dsh-tools'
+import { defineContentToolFixture } from '@deepseek-ai/dsh-tool-testkit'
 import {
   errorResponse,
   makeBridgeHarness,
@@ -56,13 +56,18 @@ function normalize(updates: readonly CapturedUpdate[]): unknown[] {
     ids.set(value, mapped)
     return mapped
   }
-  return updates.map((update) => {
-    if (update.sessionUpdate !== 'agent_message_chunk' && update.sessionUpdate !== 'agent_thought_chunk') {
-      return update
-    }
-    const { messageId, ...rest } = update
-    return { ...rest, messageId: messageId == null ? null : token(messageId) }
-  })
+  return updates
+    // Usage publication is a deliberate bridge increment (it also republishes
+    // the meter after a turn that ends without a provider sample); it is
+    // locked by tests/usage.test.ts instead of native parity.
+    .filter(update => update.sessionUpdate !== 'usage_update')
+    .map((update) => {
+      if (update.sessionUpdate !== 'agent_message_chunk' && update.sessionUpdate !== 'agent_thought_chunk') {
+        return update
+      }
+      const { messageId, ...rest } = update
+      return { ...rest, messageId: messageId == null ? null : token(messageId) }
+    })
 }
 
 /** Compare config options by id, not by client-specific display order. */

@@ -85,7 +85,10 @@ test('rejects a steer for an unknown session', async () => {
     await assert.rejects(harness.client.steer({
       sessionId: 'missing',
       prompt: [{ type: 'text', text: 'steer' }],
-    }), /unknown session/)
+    }), (error: unknown) => {
+      assert.equal((error as { code?: unknown }).code, -32002)
+      return true
+    })
   } finally {
     await harness.dispose()
   }

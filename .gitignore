@@ -1,3 +1,5 @@
 node_modules/
 *.tsbuildinfo
 .test-build/
+acp-tck-report.json
+acp-tck-v*.json

@@ -57,7 +57,10 @@ export async function availableCommands(ctx: Context, agent: Agent): Promise<Ava
   const skills = ctx.get('skills' as never) as UserSkillCatalog | undefined
   if (skills === undefined) return available
   try {
-    const catalog = await skills.list({ cwd: agent.session.header.cwd, scope: agent })
+    const catalog = await skills.list({
+      scope: agent,
+      ...agent.session.header.cwd === undefined ? {} : { cwd: agent.session.header.cwd },
+    })
     for (const skill of catalog) {
       if (!skill.invocation.userInvocable) continue
       const name = skillCommandName(skill.name)

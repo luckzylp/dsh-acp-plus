@@ -23,7 +23,7 @@ test('advertises the standard automation controls and exact bridge identity', as
 
     assert.equal(response.protocolVersion, PROTOCOL_VERSION)
     const { version } = createRequire(import.meta.url)('../package.json') as { version: string }
-    assert.deepEqual(response.agentInfo, { name: 'dsh-acp-plus', version })
+    assert.deepEqual(response.agentInfo, { name: 'dsh-acp-plus', title: 'DeepSeek Harness', version })
     assert.deepEqual(response.agentCapabilities, {
       mcpCapabilities: { http: true },
       promptCapabilities: { image: false, audio: false, embeddedContext: false },
@@ -135,7 +135,45 @@ test('closes one session without affecting its neighbor', async () => {
     await assert.rejects(Promise.resolve(harness.client.prompt({
       sessionId: first.sessionId,
       prompt: [{ type: 'text', text: 'closed' }],
-    })), /unknown session/)
+    })), (error: unknown) => {
+      const candidate = error as { code?: unknown; data?: { sessionId?: unknown } }
+      assert.equal(candidate.code, -32002)
+      assert.equal(candidate.data?.sessionId, first.sessionId)
+      return true
+    })
+  } finally {
+    await harness.dispose()
+  }
+})
+
+test('publishes a session title as a session-info update', async () => {
+  const harness = await makeBridgeHarness()
+  try {
+    await harness.client.initialize({ protocolVersion: PROTOCOL_VERSION, clientCapabilities: {} })
+    const created = await harness.client.newSession({ cwd: process.cwd(), mcpServers: [] })
+    const agent = harness.ctx.agents.get(brandString<SessionId>(created.sessionId))
+    assert.ok(agent)
+
+    // The harness composition has no title provider; emit the durable event a
+    // provider would log and require the bridge to publish its standard update.
+    harness.ctx.emit('session/event' as never, agent.session, {
+      type: 'session/title',
+      seq: 0,
+      time: Date.parse('2026-12-10T00:00:00.000Z'),
+      data: {
+        title: 'Fix flaky retry test',
+        messageSeqs: [],
+        source: { kind: 'fallback' },
+      },
+    } as never)
+
+    await waitFor(() => harness.updates.some(update => update.sessionUpdate === 'session_info_update'))
+    const info = harness.updates.find(update => update.sessionUpdate === 'session_info_update')
+    assert.deepEqual(info, {
+      sessionUpdate: 'session_info_update',
+      title: 'Fix flaky retry test',
+      updatedAt: '2026-12-10T00:00:00.000Z',
+    })
   } finally {
     await harness.dispose()
   }

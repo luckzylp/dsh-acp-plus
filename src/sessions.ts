@@ -72,7 +72,7 @@ interface AcpPlusSessionBuildOptions {
   /** Authorized additional workspace roots from the lifecycle request. */
   additionalDirectories: readonly string[]
   /** Resolved agent preset for a fresh session, or undefined for the host composition. */
-  agentPreset?: string
+  agentPreset?: string | undefined
   /** How the declared roots are described and routed to the model. */
   workspacePrompt: WorkspacePromptMode
   /** Per-agent route options from deployment config. */
@@ -93,6 +93,14 @@ export interface CreateAcpPlusSessionOptions extends AcpPlusSessionBuildOptions 
 export interface ResumeAcpPlusSessionOptions extends AcpPlusSessionBuildOptions {
   /** Persisted session identity restored from storage. */
   sessionId: SessionId
+}
+
+/** A prompt whose user message was admitted (or whose admission lost to cancel). */
+export interface StartedPrompt {
+  /** Inserted durable user message id, absent when cancellation won first. */
+  messageId?: string
+  /** Settles with the turn's stop reason after ordered updates drain. */
+  completion: Promise<StopReason>
 }
 
 /** One in-flight prompt and the state its settlement depends on. */
@@ -143,6 +151,8 @@ export class AcpPlusSession {
   private outputTail = Promise.resolve()
   /** Last published usage reading, so periodic refreshes do not spam the client. */
   private lastUsageSnapshot: string | undefined
+  /** Last published session title, so repeated title events emit once. */
+  private lastTitleSnapshot: string | undefined
   private inflight: InflightPrompt | undefined
   private closing: Promise<void> | undefined
   /** One config-option snapshot is in flight; later changes coalesce into another. */
@@ -392,15 +402,42 @@ export class AcpPlusSession {
     imageEnabled: boolean,
     requestSignal?: AbortSignal,
   ): Promise<PromptResponse> {
+    const started = await this.startPrompt(params, imageEnabled, requestSignal)
+    return { stopReason: await started.completion }
+  }
+
+  /**
+   * Admit one prompt and return once its user message is inserted.
+   *
+   * Separate from {@link prompt} for ACP v2, where `session/prompt`
+   * acknowledges insertion with the user `messageId` and the turn completes
+   * later through `state_update`. `completion` settles with the same stop
+   * reason the v1 handler returns; an admission failure throws before a
+   * message exists, so the request can still be answered with an error.
+   * @param params - standard ACP prompt request for this session.
+   * @param imageEnabled - connection capability advertised at initialization.
+   * @param requestSignal - JSON-RPC request cancellation signal.
+   * @param options - `commands: false` keeps slash lines as ordinary prompts
+   *   (v2 answers a command with the user `messageId` it does not have).
+   * @returns the inserted message id, when admission won the race, and the
+   *   turn's completion promise.
+   */
+  async startPrompt(
+    params: PromptRequest,
+    imageEnabled: boolean,
+    requestSignal?: AbortSignal,
+    options: { commands?: boolean } = {},
+  ): Promise<StartedPrompt> {
     this.assertActive()
     // A slash line naming a registered command is a command invocation, not a
     // model turn; it stays available while a model turn is in flight, matching
     // the harness's own UI semantics.
-    const commandLine = promptCommandLine(params.prompt)
+    const commandLine = options.commands === false ? undefined : promptCommandLine(params.prompt)
     if (commandLine !== undefined) {
       const command = await parseSlashCommand(commandLine)
       if (command !== undefined && this.ctx.get('commands')?.find(this.agent, command.name) !== undefined) {
-        return this.executeCommand(command.line, requestSignal)
+        const executed = await this.executeCommand(command.line, requestSignal)
+        return { completion: Promise.resolve(executed.stopReason) }
       }
     }
     if (this.inflight !== undefined) throw invalidParams('a prompt is already in flight for this session')
@@ -424,6 +461,7 @@ export class AcpPlusSession {
     }
     this.inflight = inflight
     const onRequestAbort = (): void => { this.cancelPrompt('ACP prompt request cancelled') }
+    const cleanup = (): void => { requestSignal?.removeEventListener('abort', onRequestAbort) }
     requestSignal?.addEventListener('abort', onRequestAbort, { once: true })
     if (requestSignal?.aborted === true) onRequestAbort()
     try {
@@ -464,10 +502,15 @@ export class AcpPlusSession {
 
       if (inflight.cancelRequested) {
         this.settleAfterQuiescence(inflight)
-        return { stopReason: await completion.promise }
+        completion.promise.then(cleanup, cleanup)
+        return {
+          ...inflight.messageId === undefined ? {} : { messageId: inflight.messageId },
+          completion: completion.promise,
+        }
       }
       if (admissionFailure !== undefined) {
         this.inflight = undefined
+        cleanup()
         if (admissionFailure instanceof AcpPlusContentError) {
           throw admissionFailure.kind === 'invalid'
             ? invalidParams(admissionFailure.message)
@@ -478,9 +521,14 @@ export class AcpPlusSession {
       }
 
       this.settleAfterQuiescence(inflight)
-      return { stopReason: await completion.promise }
-    } finally {
-      requestSignal?.removeEventListener('abort', onRequestAbort)
+      completion.promise.then(cleanup, cleanup)
+      return {
+        ...inflight.messageId === undefined ? {} : { messageId: inflight.messageId },
+        completion: completion.promise,
+      }
+    } catch (error) {
+      cleanup()
+      throw error
     }
   }
 
@@ -606,6 +654,29 @@ export class AcpPlusSession {
     if (snapshot === this.lastUsageSnapshot) return
     this.lastUsageSnapshot = snapshot
     this.enqueue(() => this.notify({ sessionId: this.agent.session.id, update }))
+  }
+
+  /**
+   * Publish the session's current title as a standard `session_info_update`.
+   * ACP clients that render thread names (Zed's session list) update in place;
+   * identical consecutive titles are suppressed so a repeated title event does
+   * not spam the client.
+   * @param title - normalized title, or null to clear it.
+   * @param updatedAt - epoch-millisecond activity timestamp, when known.
+   */
+  publishSessionInfo(title: string | null, updatedAt?: number): void {
+    if (this.closing !== undefined) return
+    const snapshot = JSON.stringify([title, updatedAt])
+    if (snapshot === this.lastTitleSnapshot) return
+    this.lastTitleSnapshot = snapshot
+    this.enqueue(() => this.notify({
+      sessionId: this.agent.session.id,
+      update: {
+        sessionUpdate: 'session_info_update',
+        title,
+        ...updatedAt === undefined ? {} : { updatedAt: new Date(updatedAt).toISOString() },
+      },
+    }))
   }
 
   /**

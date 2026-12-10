@@ -9,6 +9,11 @@
 - id: acp
   disabled: true
 
+# The shipped `acp` profile disables automatic titles; ACP clients render them
+# as the thread name, so re-enable the base profile's first-prompt provider.
+- id: session-title-llm
+  disabled: false
+
 - insert:
     # dsh's workspace registry (see cordis.patch.yml): without it an ACP session
     # has no Workspace and grouped surfaces bucket it under "ungrouped".
