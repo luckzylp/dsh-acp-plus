@@ -27,7 +27,7 @@ import type {
 } from '@agentclientprotocol/sdk'
 import type { Context } from '@deepseek-ai/cordis'
 import { brandString } from '@deepseek-ai/dsh-brand'
-import type { AgentOptions, ModelSelection } from '@deepseek-ai/dsh-agent'
+import type { Agent, AgentOptions, ModelSelection } from '@deepseek-ai/dsh-agent'
 import type { Session, SessionEvent, SessionId } from '@deepseek-ai/dsh-session'
 import { assistantBlockToAcp, supportsAcpImagePrompts } from '../content.ts'
 import { AcpPlusAdditionalDirectoriesError } from '../features/additional-directories.ts'
@@ -38,7 +38,7 @@ import { AcpPlusModelConfigError } from '../model-control.ts'
 import { AcpPlusSessionModeError } from '../features/modes.ts'
 import { AcpPlusSessionOptionError } from '../features/session-options.ts'
 import { AcpPlusSession, type StartedPrompt } from '../sessions.ts'
-import { todoPlanUpdate, toolCallUpdate, toolResultUpdate } from '../updates.ts'
+import { todoPlanClear, todoPlanUpdate, toolCallUpdate, toolResultUpdate } from '../updates.ts'
 // Type-only: declaration-merges the standing todo/write session event.
 import type {} from '@deepseek-ai/dsh-tool-todo'
 import type { AcpPlusSpec } from '../config.ts'
@@ -143,6 +143,45 @@ export function createV2Agent(ctx: Context, host: V2Host): v2.AgentApp {
     return session
   }
 
+  /** The v2 session owning this Agent, if any. */
+  const recordForAgent = (agent: Agent): V2Session | undefined => {
+    for (const session of sessions.values()) {
+      if (session.record.agent === agent) return session
+    }
+    return undefined
+  }
+
+  // ACP v2 creates the same AcpPlusSession records as v1, but its own session
+  // map. Without these listeners the durable projections (assistant output,
+  // tool calls, plans, usage) never reach the v2 wire and turn settlement
+  // cannot correlate its end reason.
+  ctx.on('session/event', (session, event) => {
+    const record = sessions.get(session.header.id)
+    if (record?.record.ownsSession(session) !== true) return
+    if (event.type === 'session/title') record.record.publishSessionInfo(event.data.title, event.time)
+    else record.record.onSessionEvent(session, event)
+  })
+
+  ctx.on('agent/inbox/claimed', ({ agent, message, turn }) => {
+    recordForAgent(agent)?.record.onInboxClaimed(message, turn)
+  })
+
+  ctx.on('agent/error', ({ agent, turn, error }) => {
+    recordForAgent(agent)?.record.onAgentError(turn, error)
+  })
+
+  ctx.on('commands/change', () => {
+    for (const session of sessions.values()) void session.record.publishCommands()
+  })
+
+  ctx.on('skills/change' as never, () => {
+    for (const session of sessions.values()) void session.record.publishCommands()
+  })
+
+  ctx.on('llm/adapters-updated', () => {
+    for (const session of sessions.values()) session.record.topologyChanged()
+  })
+
   /** Deliver one live update, waiting out a resume replay and dropping post-close traffic. */
   const send = async (session: V2Session, update: v2.SessionUpdate): Promise<void> => {
     if (session.closing) return
@@ -183,8 +222,20 @@ export function createV2Agent(ctx: Context, host: V2Host): v2.AgentApp {
     } finally {
       await handle.close()
     }
+    // Track the standing plan exactly as the live projection does: the
+    // harness clears its todo list on `turn/start`, so a replay must not end
+    // with a checklist from an abandoned earlier turn.
+    let planShown = false
     for (const event of events) {
       signal?.throwIfAborted()
+      if (event.type === 'turn/start') {
+        if (planShown) {
+          planShown = false
+          await sendReplay(sessionId, target, toV2Update(todoPlanClear()) as v2.SessionUpdate)
+        }
+        continue
+      }
+      if (event.type === 'todo/write') planShown = event.data.todos.length > 0
       const update = await replayEvent(ctx, event)
       if (update !== undefined) await sendReplay(sessionId, target, update)
     }

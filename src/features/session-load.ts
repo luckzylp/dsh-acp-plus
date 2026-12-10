@@ -35,7 +35,7 @@
 import type { SessionNotification } from '@agentclientprotocol/sdk'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Session, SessionEvent, SessionId } from '@deepseek-ai/dsh-session'
-import { assistantUpdates, todoPlanUpdate, toolCallUpdate, toolResultUpdate } from '../updates.ts'
+import { assistantUpdates, todoPlanClear, todoPlanUpdate, toolCallUpdate, toolResultUpdate } from '../updates.ts'
 // Type-only: declaration-merges the standing todo/write session event.
 import type {} from '@deepseek-ai/dsh-tool-todo'
 
@@ -81,6 +81,7 @@ export async function replaySession(
   }
   await handle.close()
 
+  let planShown = false
   for (const event of events) {
     signal?.throwIfAborted()
     if (event.type === 'assistant/message') {
@@ -92,7 +93,11 @@ export async function replaySession(
     } else if (event.type === 'tool/result') {
       await notify({ sessionId, update: await toolResultUpdate(ctx, event) })
     } else if (event.type === 'todo/write') {
+      planShown = event.data.todos.length > 0
       await notify({ sessionId, update: todoPlanUpdate(event.data.todos, projection.planUpdates === true) })
+    } else if (event.type === 'turn/start' && planShown) {
+      planShown = false
+      await notify({ sessionId, update: todoPlanClear(projection.planUpdates === true) })
     }
   }
 }

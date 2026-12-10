@@ -192,6 +192,19 @@ export function todoPlanUpdate(
   }
 }
 
+/**
+ * Clear the session's plan on screen. The harness's todo projection drops the
+ * standing list when a new turn starts (a finished or abandoned checklist is
+ * not carried into the next turn), so the ACP projection must clear too.
+ * @param planOperations - whether the client advertises keyed plan operations.
+ * @returns a `plan_removed` update, or an empty legacy `plan`.
+ */
+export function todoPlanClear(planOperations = true): SessionUpdate {
+  return planOperations
+    ? { sessionUpdate: 'plan_removed', planId: TODO_PLAN_ID }
+    : { sessionUpdate: 'plan', entries: [] }
+}
+
 /** Preserve malformed model output as opaque input instead of dropping the call update. */
 function parseToolArguments(value: string): unknown {
   try {

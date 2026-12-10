@@ -62,7 +62,9 @@ dsh --profile acp-plus
   projected as ACP plan updates: `plan_update`/`plan_removed` with a stable
   plan id when the client advertises `clientCapabilities.plan`, and ACP v1's
   legacy `plan` update otherwise. Zed shows the same checklist the Web UI
-  renders. Replayed sessions include their latest list.
+  renders. The list is cleared when a new turn starts, exactly like the Web
+  projection (an abandoned checklist from an earlier turn does not linger),
+  and replayed sessions include their current list.
 - **Automatic session titles** — the base profile's first-prompt title
   provider names each session from its first user message, and the bridge
   publishes it as the standard `session_info_update` (Zed thread name, IDE

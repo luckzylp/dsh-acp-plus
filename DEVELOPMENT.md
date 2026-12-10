@@ -129,8 +129,12 @@ Milestones and decisions are tracked in [PLAN.md](./PLAN.md). Current state:
 - M11 — plan projection: `todo/write` snapshots become ACP
   `plan_update`/`plan_removed` (plan id `plan`) for clients that advertise
   `clientCapabilities.plan`, and the legacy single `plan` update otherwise;
-  `session/load` and v2 replay include the latest list. Tested in
-  `tests/bridge.test.ts`.
+  `session/load` and v2 replay include the latest list. `turn/start` clears it
+  (the harness's todo projection resets per turn), so an abandoned checklist
+  does not stay on screen. v2 installs its own `session/event`,
+  `agent/inbox/claimed`, `agent/error`, command, and route listeners over its
+  session map, so live projections and turn settlement work there too. Tested
+  in `tests/bridge.test.ts`.
 
 ## Development commands
 

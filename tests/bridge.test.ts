@@ -215,6 +215,44 @@ test('falls back to the legacy plan update when the client did not advertise pla
   }
 })
 
+test('clears the plan when a new turn starts', async () => {
+  const harness = await makeBridgeHarness()
+  try {
+    await harness.client.initialize({
+      protocolVersion: PROTOCOL_VERSION,
+      clientCapabilities: { plan: {} },
+    })
+    const created = await harness.client.newSession({ cwd: process.cwd(), mcpServers: [] })
+    const agent = harness.ctx.agents.get(brandString<SessionId>(created.sessionId))
+    assert.ok(agent)
+
+    harness.ctx.emit('session/event' as never, agent.session, {
+      type: 'todo/write',
+      seq: 0,
+      time: Date.now(),
+      data: { todos: [{ content: 'Old plan', status: 'in_progress' }] },
+    } as never)
+    await waitFor(() => harness.updates.some(update => update.sessionUpdate === 'plan_update'))
+
+    // The harness todo projection drops its list on the next turn start; the
+    // client's checklist must not keep showing an abandoned plan.
+    harness.ctx.emit('session/event' as never, agent.session, {
+      type: 'turn/start',
+      seq: 1,
+      time: Date.now(),
+      data: { turn: 2 },
+    } as never)
+
+    await waitFor(() => harness.updates.some(update => update.sessionUpdate === 'plan_removed'))
+    assert.deepEqual(
+      harness.updates.find(update => update.sessionUpdate === 'plan_removed'),
+      { sessionUpdate: 'plan_removed', planId: 'plan' },
+    )
+  } finally {
+    await harness.dispose()
+  }
+})
+
 test('publishes a session title as a session-info update', async () => {
   const harness = await makeBridgeHarness()
   try {

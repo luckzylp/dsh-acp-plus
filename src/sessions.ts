@@ -57,7 +57,7 @@ import {
 } from './features/workspace-roots.ts'
 import { mountAcpMcpServers } from './mcp.ts'
 import { AcpPlusModelControl } from './model-control.ts'
-import { assistantUpdates, todoPlanUpdate, toolCallUpdate, toolResultUpdate, usageUpdate } from './updates.ts'
+import { assistantUpdates, todoPlanClear, todoPlanUpdate, toolCallUpdate, toolResultUpdate, usageUpdate } from './updates.ts'
 
 /** The subagent teardown used without depending on the subagent package. */
 interface SubagentDrain {
@@ -157,6 +157,8 @@ export class AcpPlusSession {
   private lastUsageSnapshot: string | undefined
   /** Last published session title, so repeated title events emit once. */
   private lastTitleSnapshot: string | undefined
+  /** Whether the client currently shows a plan this session published. */
+  private planShown = false
   private inflight: InflightPrompt | undefined
   private closing: Promise<void> | undefined
   /** One config-option snapshot is in flight; later changes coalesce into another. */
@@ -606,10 +608,22 @@ export class AcpPlusSession {
       } else if (event.type === 'todo/write') {
         // The harness's standing todo list. ACP clients render a checklist from
         // plan updates; without this projection Zed shows no plan at all.
+        this.planShown = event.data.todos.length > 0
         this.enqueue(() => this.notify({
           sessionId: this.agent.session.id,
           update: todoPlanUpdate(event.data.todos, this.planUpdates),
         }))
+      } else if (event.type === 'turn/start') {
+        // The harness's todo projection clears on `turn/start` (turn/end keeps
+        // the finished checklist visible). Mirror it so an abandoned or stale
+        // checklist from an earlier turn does not stay on the client's screen.
+        if (this.planShown) {
+          this.planShown = false
+          this.enqueue(() => this.notify({
+            sessionId: this.agent.session.id,
+            update: todoPlanClear(this.planUpdates),
+          }))
+        }
       } else if (event.type === 'tool/result') {
         this.enqueue(async () => this.notify({
           sessionId: this.agent.session.id,
